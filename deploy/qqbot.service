@@ -1,0 +1,16 @@
+[Unit]
+Description=QQ Bot Core Service (OneBot v11)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<USER>
+WorkingDirectory=/home/<USER>/qqbot-studio
+EnvironmentFile=/home/<USER>/qqbot-studio/.env
+ExecStart=/home/<USER>/qqbot-studio/.venv/bin/python /home/<USER>/qqbot-studio/bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

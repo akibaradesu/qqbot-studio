@@ -1,0 +1,15 @@
+services:
+  napcat:
+    image: mlikiowa/napcat-docker:latest
+    container_name: napcat
+    restart: always
+    environment:
+      - ACCOUNT=123456789
+      - NAPCAT_UID=1000
+      - NAPCAT_GID=1000
+    ports:
+      - "3001:3001"
+      - "6099:6099"
+    volumes:
+      - ./napcat_data/qq:/app/.config/QQ
+      - ./napcat_data/config:/app/napcat/config

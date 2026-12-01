@@ -1,0 +1,17 @@
+.env
+apis.json
+bots.json
+sandboxes.json
+quota.json
+chat_log.jsonl
+memories/
+sandboxes/
+memes/
+bots/
+personas/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.DS_Store

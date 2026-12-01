@@ -1,0 +1,20 @@
+[
+  {
+    "id": "default",
+    "name": "主机器人",
+    "qq": "123456789",
+    "group_id": "987654321",
+    "ws_url": "ws://127.0.0.1:3001",
+    "ws_token": "your_napcat_token_1",
+    "enabled": true
+  },
+  {
+    "id": "bot2",
+    "name": "备用机器人",
+    "qq": "234567890",
+    "group_id": "987654321",
+    "ws_url": "ws://127.0.0.1:3002",
+    "ws_token": "your_napcat_token_2",
+    "enabled": false
+  }
+]

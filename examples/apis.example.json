@@ -1,0 +1,50 @@
+{
+  "active_id": "gemini-free",
+  "vision_api_id": "gemini-vision-free",
+  "active_persona_id": "assistant",
+  "max_daily": 500,
+  "apis": [
+    {
+      "id": "gemini-free",
+      "name": "Gemini Flash (Free)",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "api_key": "YOUR_GEMINI_API_KEY",
+      "thinking": "medium",
+      "web_search": true,
+      "extra_prompt": ""
+    },
+    {
+      "id": "gemini-vision-free",
+      "name": "Gemini Vision (Free)",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite",
+      "api_key": "YOUR_GEMINI_API_KEY",
+      "thinking": "off",
+      "web_search": false,
+      "extra_prompt": ""
+    },
+    {
+      "id": "openai-deepseek",
+      "name": "DeepSeek-V3 (SiliconFlow)",
+      "provider": "openai",
+      "model": "deepseek-ai/DeepSeek-V3.2",
+      "base_url": "https://api.siliconflow.cn/v1/chat/completions",
+      "api_key": "YOUR_SILICONFLOW_API_KEY",
+      "thinking": "off",
+      "web_search": true,
+      "extra_prompt": ""
+    },
+    {
+      "id": "zhipu-glm",
+      "name": "GLM-5.3-Flash",
+      "provider": "zhipu",
+      "model": "glm-5.3-flash",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4/chat/completions",
+      "api_key": "YOUR_ZHIPU_API_KEY",
+      "thinking": "medium",
+      "web_search": true,
+      "extra_prompt": ""
+    }
+  ]
+}

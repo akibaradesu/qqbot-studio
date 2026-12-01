@@ -1,0 +1,26 @@
+{
+  "default:987654321": {
+    "bot_id": "default",
+    "group_id": "987654321",
+    "name": "示例QQ群",
+    "enabled": true,
+    "active_api_id": "gemini-free",
+    "vision_api_id": "gemini-vision-free",
+    "active_persona_id": "assistant",
+    "reply_mode": "patrol",
+    "patrol_prob": 30,
+    "patrol_cooldown": 5,
+    "max_bubbles": 5,
+    "memory_enabled": true,
+    "memory_recall_k": 5,
+    "memory_max_facts": 200,
+    "vision_enabled": true,
+    "meme_steal": true,
+    "meme_reply_prob": 35,
+    "topic_enabled": false,
+    "topic_idle_minutes": 60,
+    "topic_schedule_times": "",
+    "topic_quiet_hours": "01:00-08:00",
+    "topic_keywords": ""
+  }
+}
