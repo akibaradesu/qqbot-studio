@@ -2,6 +2,7 @@ import asyncio
 import base64
 import datetime
 import hashlib
+import io
 import json
 import logging
 import os
@@ -325,6 +326,7 @@ def _sandbox_defaults(cfg: dict, bcfg: dict, group_id: str) -> dict:
         "topic_schedule_times": "",
         "topic_api_id": "",
         "topic_keywords": "",
+        "topic_bars": "",
         "topic_quiet_hours": "",
     }
 
@@ -1768,6 +1770,149 @@ def fetch_tieba_snippets(query: str, max_results: int = 5) -> str:
     return res
 
 
+def fetch_tieba_forum_posts(
+    bars: list[str], seen_tids: set[str] | None = None, limit_per_bar: int = 18
+) -> list[dict]:
+    clean_bars = [re.sub(r"吧$", "", b.strip()) for b in bars if b and b.strip()]
+    if not clean_bars:
+        return []
+    random.shuffle(clean_bars)
+    seen = set(seen_tids or ())
+    out: list[dict] = []
+    hdr = {
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        )
+    }
+    for bar in clean_bars[:3]:
+        try:
+            url = (
+                "https://tieba.baidu.com/mg/f/getFrsData?kw="
+                + urllib.parse.quote(bar)
+                + "&rn=20&pn=1&is_good=0&cid=0&sort_type=0&fr=&default_pro=1"
+            )
+            req = urllib.request.Request(url, headers=hdr)
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            tlist = (data.get("data") or {}).get("thread_list") or []
+            cnt = 0
+            for t in tlist:
+                if t.get("is_top") == 1:
+                    continue
+                tid = str(t.get("id") or "").strip()
+                title = str(t.get("title") or "").strip()
+                if not tid or not title or tid in seen:
+                    continue
+                abs_parts = []
+                for seg in (t.get("abstract") or []):
+                    if isinstance(seg, dict) and seg.get("text"):
+                        abs_parts.append(str(seg.get("text")).strip())
+                abs_txt = " ".join(abs_parts).strip()[:280]
+                imgs: list[str] = []
+                for m in (t.get("media") or []):
+                    if not isinstance(m, dict) or m.get("type") != "pic":
+                        continue
+                    u = str(m.get("water_pic") or m.get("small_pic") or m.get("big_pic") or "").strip()
+                    if u.startswith(("http://", "https://")):
+                        imgs.append(u)
+                    if len(imgs) >= 6:
+                        break
+                try:
+                    reply_num = int(t.get("reply_num") or 0)
+                except Exception:
+                    reply_num = 0
+                seen.add(tid)
+                out.append(
+                    {
+                        "bar": bar,
+                        "tid": tid,
+                        "title": title,
+                        "abstract": abs_txt,
+                        "reply_num": reply_num,
+                        "images": imgs,
+                    }
+                )
+                cnt += 1
+                if cnt >= limit_per_bar:
+                    break
+        except Exception as e:
+            log.warning("fetch_tieba_forum_posts(%s) failed: %s", bar, e)
+    return out
+
+
+def stitch_images_vertical(
+    raw_imgs: list[bytes], max_width: int = 900, gap: int = 8, max_height: int = 12000
+) -> bytes | None:
+    if len(raw_imgs) <= 1:
+        return raw_imgs[0] if raw_imgs else None
+    try:
+        from PIL import Image, ImageOps
+    except Exception as e:
+        log.warning("stitch_images_vertical skipped (Pillow unavailable): %s", e)
+        return None
+    try:
+        opened = []
+        for raw in raw_imgs:
+            im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert("RGB")
+            opened.append(im)
+        if not opened:
+            return None
+        target_w = max(320, min(max_width, max(im.width for im in opened)))
+        resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+        resized = []
+        total_h = 0
+        for im in opened:
+            h = max(1, int(im.height * (target_w / max(1, im.width))))
+            if resized and total_h + gap + h > max_height:
+                break
+            if im.width != target_w:
+                im = im.resize((target_w, h), resample)
+            if resized:
+                total_h += gap
+            total_h += h
+            resized.append(im)
+        if len(resized) <= 1:
+            return raw_imgs[0]
+        canvas = Image.new("RGB", (target_w, total_h), (241, 245, 249))
+        y = 0
+        for im in resized:
+            canvas.paste(im, (0, y))
+            y += im.height + gap
+        buf = io.BytesIO()
+        canvas.save(buf, format="JPEG", quality=85, optimize=True)
+        return buf.getvalue()
+    except Exception as e:
+        log.warning("stitch_images_vertical failed: %s", e)
+        return None
+
+
+def fetch_tieba_images_b64(urls: list[str], max_imgs: int = 6, merge_long: bool = True) -> list[str]:
+    raws: list[bytes] = []
+    hdr = {"User-Agent": "Mozilla/5.0", "Referer": "https://tieba.baidu.com/"}
+    for u in urls[:max_imgs]:
+        try:
+            req = urllib.request.Request(u, headers=hdr)
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+                if not ctype.startswith("image/"):
+                    continue
+                raw = resp.read(4 * 1024 * 1024 + 1)
+                if not raw or len(raw) > 4 * 1024 * 1024:
+                    continue
+                raws.append(raw)
+        except Exception as e:
+            log.warning("fetch_tieba_images_b64 failed (%s): %s", u[:60], e)
+    if not raws:
+        return []
+    if len(raws) > 1 and merge_long:
+        merged = stitch_images_vertical(raws)
+        if merged:
+            return [base64.b64encode(merged).decode("ascii")]
+        return [base64.b64encode(r).decode("ascii") for r in raws[:3]]
+    return [base64.b64encode(r).decode("ascii") for r in raws]
+
+
 async def trigger_topic_surf(ws, bot_ctx: dict, group_id: str, force: bool = False) -> None:
     bot_id = bot_ctx.get("id") or "default"
     bot_qq = str(bot_ctx.get("qq") or BOT_QQ)
@@ -1788,38 +1933,110 @@ async def trigger_topic_surf(ws, bot_ctx: dict, group_id: str, force: bool = Fal
     surf_api = apis_map.get(sb.get("topic_api_id") or "") or active_api
     if not surf_api or not surf_api.get("api_key"):
         return
-    surf_api_eff = {**surf_api, "web_search": True, "extra_prompt": ""}
-    if (surf_api_eff.get("provider") or "").lower() == "openai":
-        surf_api_eff["thinking"] = "off"
 
-    tb_snippets = await asyncio.to_thread(fetch_tieba_snippets, search_q, 5)
-    surf_prompt = (
-        f"[群聊常聊兴趣]\n{interest_summary}\n\n"
-        + (f"[百度贴吧检索参考]\n{tb_snippets}\n\n" if tb_snippets else "")
-        + "请挑选1个有趣、适合在群里聊起来的百度贴吧帖子，概括其来源贴吧、主题和核心看点。"
-    )
-    try:
-        tieba_summary = await asyncio.to_thread(
-            call_llm_with_retry,
-            surf_prompt,
-            "你是24小时百度贴吧冲浪选帖助手。请结合群聊兴趣和贴吧检索结果，挑选1个有趣、有讨论度或好玩的百度贴吧帖子，用100-200字客观概括：来自哪个贴吧、帖子主题、核心内容/神评亮点。不要输出链接，不要寒暄。",
-            surf_api_eff,
-            None,
-            cfg_now.get("apis", []),
+    sb_state = bot_ctx.setdefault("sandboxes", {}).setdefault(group_id, {})
+    posted_tids = sb_state.setdefault("posted_tids", [])
+    bars = [
+        re.sub(r"吧$", "", b.strip())
+        for b in re.split(r"[,，、\s]+", str(sb.get("topic_bars") or ""))
+        if b.strip()
+    ]
+    bars = [b for b in bars if b]
+
+    chosen_images: list[str] = []
+    chosen_meta = ""
+    tieba_summary = ""
+
+    if bars:
+        candidates = await asyncio.to_thread(fetch_tieba_forum_posts, bars, set(posted_tids), 18)
+        if candidates:
+            candidates.sort(
+                key=lambda c: (1 if c["images"] else 0, min(c["reply_num"], 200) + random.randint(0, 40)),
+                reverse=True,
+            )
+            top_cands = candidates[:8]
+            cand_lines = "\n".join(
+                f"[{i + 1}] 【{c['bar']}吧】{c['title']} | 摘要:{c['abstract'] or '无'} | 回复:{c['reply_num']} | 配图:{len(c['images'])}张"
+                for i, c in enumerate(top_cands)
+            )
+            pick_api = {**surf_api, "web_search": False, "extra_prompt": ""}
+            if (pick_api.get("provider") or "").lower() == "openai":
+                pick_api["thinking"] = "off"
+            pick_prompt = (
+                f"[群聊常聊兴趣]\n{interest_summary}\n\n"
+                f"[指定贴吧最新热帖列表]\n{cand_lines}\n\n"
+                '请挑选1个最有趣、适合在群里聊起来的帖子，严格输出单行JSON：{"index": 1, "summary": "100-200字客观概括：来自哪个贴吧、帖子主题、核心内容/看点，不要输出链接"}'
+            )
+            chosen_idx = 0
+            try:
+                raw_pick = await asyncio.to_thread(
+                    call_llm_with_retry,
+                    pick_prompt,
+                    "你是24小时百度贴吧搬运选帖助手。只输出单行JSON，包含整数index(1-based)和summary，不要输出多余文字或代码块。",
+                    pick_api,
+                    None,
+                    cfg_now.get("apis", []),
+                )
+                jm = re.search(r"\{.*\}", raw_pick or "", flags=re.DOTALL)
+                if jm:
+                    obj = json.loads(jm.group(0))
+                    idx_v = int(obj.get("index", 1)) - 1
+                    if 0 <= idx_v < len(top_cands):
+                        chosen_idx = idx_v
+                    tieba_summary = str(obj.get("summary") or "").strip()
+                elif (raw_pick or "").strip():
+                    tieba_summary = raw_pick.strip()
+            except Exception as e:
+                log.warning("topic surf pick failed(%s/%s): %s", bot_id, group_id, e)
+            chosen = top_cands[chosen_idx]
+            if not tieba_summary:
+                tieba_summary = f"来自【{chosen['bar']}吧】的帖子《{chosen['title']}》：{chosen['abstract'] or '大家正在热议中'}"
+            chosen_images = chosen["images"][:6]
+            chosen_meta = f"{chosen['bar']}吧"
+            posted_tids.append(chosen["tid"])
+            if len(posted_tids) > 50:
+                del posted_tids[:-50]
+
+    if not tieba_summary.strip():
+        surf_api_eff = {**surf_api, "web_search": True, "extra_prompt": ""}
+        if (surf_api_eff.get("provider") or "").lower() == "openai":
+            surf_api_eff["thinking"] = "off"
+
+        tb_snippets = await asyncio.to_thread(fetch_tieba_snippets, search_q, 5)
+        surf_prompt = (
+            f"[群聊常聊兴趣]\n{interest_summary}\n\n"
+            + (f"[百度贴吧检索参考]\n{tb_snippets}\n\n" if tb_snippets else "")
+            + "请挑选1个有趣、适合在群里聊起来的百度贴吧帖子，概括其来源贴吧、主题和核心看点。"
         )
-    except Exception as e:
-        log.warning("topic surf search failed(%s/%s): %s", bot_id, group_id, e)
-        return
+        try:
+            tieba_summary = await asyncio.to_thread(
+                call_llm_with_retry,
+                surf_prompt,
+                "你是24小时百度贴吧冲浪选帖助手。请结合群聊兴趣和贴吧检索结果，挑选1个有趣、有讨论度或好玩的百度贴吧帖子，用100-200字客观概括：来自哪个贴吧、帖子主题、核心内容/神评亮点。不要输出链接，不要寒暄。",
+                surf_api_eff,
+                None,
+                cfg_now.get("apis", []),
+            )
+        except Exception as e:
+            log.warning("topic surf search failed(%s/%s): %s", bot_id, group_id, e)
+            return
     if not (tieba_summary or "").strip():
         return
 
     now = now_sh()
     ctx_lines = "\n".join(f"[{c.get('ts','')}] {c.get('name','')}: {c.get('text','')}" for c in (mem.get("group_context") or [])[-10:])
+    if len(chosen_images) > 1:
+        img_hint = f"\n（提示：该帖子附带了 {len(chosen_images)} 张配图，你发完文字后系统会自动拼成一张长图发到群里，你可以自然提一句看图。）"
+    elif len(chosen_images) == 1:
+        img_hint = "\n（提示：该帖子附带了 1 张配图，你发完文字后系统会自动把原图搬运到群里，你可以自然提一句看图。）"
+    else:
+        img_hint = ""
     bot_prompt = (
         f"[当前时间] {now.strftime('%Y-%m-%d %H:%M')} 星期{weekday_cn(now)}\n"
         + (f"[群聊近期记录]\n{ctx_lines}\n\n" if ctx_lines else "\n")
         + f"[主动暖群任务] 群里已经安静了一阵子，你刚在百度贴吧冲浪刷到一个大家可能感兴趣的帖子：\n{tieba_summary.strip()}\n"
         + "请完全以你的人设口吻，自然地把这个贴吧内容概括转述到群里挑起话题（不要贴链接，不要提自己是AI或机器人，分成2-4条短气泡自然发出来）。"
+        + img_hint
     )
     sys_eff = persona_text + "\n[群成员@提示] 回复中提到某位群友时，请直接使用他的群昵称或 @QQ号，系统会自动转为真实QQ @提醒。"
     max_bubbles = max(1, min(8, int(sb.get("max_bubbles", MAX_BUBBLES) or MAX_BUBBLES)))
@@ -1841,6 +2058,20 @@ async def trigger_topic_surf(ws, bot_ctx: dict, group_id: str, force: bool = Fal
         profiles_snap = mem2.get("profiles", {})
 
     await send_group_bubbles(ws, group_id, None, "", bubbles, quote_at=False, profiles=profiles_snap, bot_qq=bot_qq)
+    imgs_b64: list[str] = []
+    if chosen_images:
+        imgs_b64 = await asyncio.to_thread(fetch_tieba_images_b64, chosen_images, 6, True)
+        for b64 in imgs_b64:
+            try:
+                await send_group_image_b64(ws, group_id, b64)
+            except Exception as e:
+                log.warning("topic surf send image failed(%s/%s): %s", bot_id, group_id, e)
+
+    if chosen_meta:
+        img_tag = f"已合长图({len(chosen_images)}张)" if len(chosen_images) > 1 and len(imgs_b64) == 1 else f"配图{len(imgs_b64)}张"
+        log_prefix = f"[贴吧搬运: {chosen_meta} | {img_tag}]\n"
+    else:
+        log_prefix = ""
     append_chat_log(
         {
             "type": "topic_surf",
@@ -1848,7 +2079,7 @@ async def trigger_topic_surf(ws, bot_ctx: dict, group_id: str, force: bool = Fal
             "group_id": group_id,
             "uid": bot_qq,
             "name": persona_name,
-            "text": "\n".join(bubbles),
+            "text": log_prefix + "\n".join(bubbles),
             "model": f"{surf_api.get('model','')} -> {active_api.get('model','')}",
             "persona": persona_id,
         }

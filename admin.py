@@ -706,7 +706,7 @@ DASHBOARD_HTML = r"""<!doctype html>
                   <div class="plugin-ico">🏄</div>
                   <div>
                     <div style="font-weight:700;font-size:15px">贴吧 24h 冲浪 · 主动暖群 <span id="stTopic" class="tag"></span></div>
-                    <div class="card-sub">群聊冷场时，用独立联网 API 冲浪百度贴吧并概括帖子交给人设号挑起话题</div>
+                    <div class="card-sub">从指定的若干贴吧搬运热帖（含配图）并用人设口吻转述暖群，支持冷场触发与定时发起</div>
                   </div>
                 </div>
                 <label class="switch"><input type="checkbox" id="plTopicEn"><span class="slider"></span></label>
@@ -719,6 +719,8 @@ DASHBOARD_HTML = r"""<!doctype html>
               <input id="plTopicSched" placeholder="如 12:30,18:30,21:30">
               <label>冲浪联网专用 API</label>
               <select id="plTopicApi"></select>
+              <label>指定搬运贴吧 (逗号分隔，自动搬运配图；留空则按下方关键词搜索)</label>
+              <input id="plTopicBars" placeholder="如 英雄联盟,抗压背锅,孙笑川">
               <label>话题 / 贴吧关键词 (可选，留空自动从群聊记忆提取)</label>
               <input id="plTopicKws" placeholder="如 英雄联盟,LOL,贴吧热议">
             </div>
@@ -859,7 +861,7 @@ DASHBOARD_HTML = r"""<!doctype html>
           </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>名称 / ID</th><th>提供商</th><th>模型与提示词</th><th>思考 / 联网</th><th>密钥</th><th>当前沙箱状态</th><th>操作</th></tr></thead>
+              <thead><tr><th>名称 / ID</th><th>提供商</th><th>模型与提示词</th><th>思考 / 联网</th><th>密钥</th><th>绑定归属（群 / Bot号 / 角色卡）</th><th>操作</th></tr></thead>
               <tbody id="apiBody"></tbody>
             </table>
           </div>
@@ -1189,6 +1191,7 @@ async function loadStatus(){
   document.getElementById('plTopicIdle').value = d.topic_idle_minutes ?? 60;
   document.getElementById('plTopicSched').value = d.topic_schedule_times || '';
   document.getElementById('plTopicQuiet').value = d.topic_quiet_hours || '';
+  document.getElementById('plTopicBars').value = d.topic_bars || '';
   document.getElementById('plTopicKws').value = d.topic_keywords || '';
   const topSel = document.getElementById('plTopicApi');
   topSel.innerHTML = '<option value="">跟随当前对话 API</option>' + (d.apis||[]).map(a=>`<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.model)})</option>`).join('');
@@ -1201,16 +1204,30 @@ async function loadStatus(){
 
 function renderApiTable(d){
   const tb = document.getElementById('apiBody');
+  const bots = d.bots || [], sboxes = d.sandboxes || [];
+  const botMap = Object.fromEntries(bots.map(b=>[b.id, b]));
+  const pMap = Object.assign({}, d.personas_map || {}, Object.fromEntries((PERSONAS||[]).map(p=>[p.id, p.name||p.id])));
   tb.innerHTML = (d.apis||[]).map(a=>{
-    const isC = a.id===d.active_api_id, isV = a.id===d.vision_api_id;
-    const st = (isC?'<span class="tag t-ok">对话中</span> ':'') + (isV?'<span class="tag t-purp">识图中</span>':'');
+    const binds = [];
+    for(const s of sboxes){
+      const roles = [];
+      if(s.active_api_id===a.id) roles.push('<span class="tag t-ok">对话</span>');
+      if(s.vision_api_id===a.id) roles.push('<span class="tag t-purp">识图</span>');
+      if(s.topic_api_id===a.id) roles.push('<span class="tag t-blue">冲浪</span>');
+      if(!roles.length) continue;
+      const b = botMap[s.bot_id] || {};
+      const botLbl = `${b.name||s.bot_id}(${b.qq||s.bot_id})`;
+      const pLbl = pMap[s.active_persona_id] || s.active_persona_id || '-';
+      const isCur = s.bot_id===CUR_BOT_ID && s.group_id===CUR_GROUP_ID;
+      binds.push(`<div onclick="enterSandbox('${esc(s.bot_id)}','${esc(s.group_id)}')" title="点击切换到此沙箱" style="cursor:pointer;padding:3px 6px;margin:2px 0;border-radius:6px;border:1px solid ${isCur?'#93c5fd':'#e2e8f0'};background:${isCur?'#eff6ff':'#f8fafc'};font-size:11.5px;line-height:1.45">${roles.join(' ')} <strong>${esc(s.name||s.group_id)}</strong>(<code>${esc(s.group_id)}</code>)<br><span class="muted">🤖 ${esc(botLbl)} · 🎭 ${esc(pLbl)}</span></div>`);
+    }
     return `<tr>
       <td><strong>${esc(a.name)}</strong><br><span class="muted">${esc(a.id)}</span></td>
       <td><span class="tag t-gray">${esc(a.provider)}</span></td>
       <td><code>${esc(a.model)}</code>${a.extra_prompt?`<br><span class="muted" style="color:var(--primary)">专属提示词 (${a.extra_prompt.length}字)</span>`:''}</td>
       <td>思考: <strong>${esc(a.thinking)}</strong> · 联网: ${a.web_search?'<span style="color:var(--ok-text);font-weight:600">开</span>':'关'}</td>
       <td><code>${esc(a.key_mask)}</code></td>
-      <td>${st||'<span class="muted">备用</span>'}</td>
+      <td style="min-width:220px">${binds.length?binds.join(''):'<span class="muted">暂未分配给任何群</span>'}</td>
       <td style="white-space:nowrap">
         <button class="xs primary" onclick="activateApi('${esc(a.id)}','chat')">设为对话</button>
         <button class="xs" onclick="activateApi('${esc(a.id)}','vision')">设为识图</button>
@@ -1506,6 +1523,7 @@ function collectPluginPayload(scope){
     p.topic_schedule_times = document.getElementById('plTopicSched').value.trim();
     p.topic_quiet_hours = document.getElementById('plTopicQuiet').value.trim();
     p.topic_api_id = document.getElementById('plTopicApi').value;
+    p.topic_bars = document.getElementById('plTopicBars').value.trim();
     p.topic_keywords = document.getElementById('plTopicKws').value.trim();
   }
   return p;
@@ -1866,8 +1884,10 @@ class AdminHandler(BaseHTTPRequestHandler):
                     "topic_idle_minutes": int(sb.get("topic_idle_minutes", 60) if sb.get("topic_idle_minutes") is not None else 60),
                     "topic_schedule_times": str(sb.get("topic_schedule_times") or ""),
                     "topic_api_id": str(sb.get("topic_api_id") or ""),
+                    "topic_bars": str(sb.get("topic_bars") or ""),
                     "topic_keywords": str(sb.get("topic_keywords") or ""),
                     "topic_quiet_hours": str(sb.get("topic_quiet_hours") or ""),
+                    "personas_map": {p["id"]: (p.get("name") or p["id"]) for p in list_personas_with_text()},
                     "max_daily": max_daily,
                     "quota_count": int(qdata.get("count", 0)),
                     "quota_date": qdata.get("date", "-"),
@@ -2261,6 +2281,8 @@ class AdminHandler(BaseHTTPRequestHandler):
                     sb["topic_api_id"] = tid
             if "topic_keywords" in data:
                 sb["topic_keywords"] = str(data["topic_keywords"] or "").strip()[:200]
+            if "topic_bars" in data:
+                sb["topic_bars"] = str(data["topic_bars"] or "").strip()[:300]
             if "topic_quiet_hours" in data:
                 sb["topic_quiet_hours"] = str(data["topic_quiet_hours"] or "").strip()[:20]
             sboxes[skey] = sb

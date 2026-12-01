@@ -21,6 +21,7 @@
     "topic_idle_minutes": 60,
     "topic_schedule_times": "",
     "topic_quiet_hours": "01:00-08:00",
+    "topic_bars": "",
     "topic_keywords": ""
   }
 }
